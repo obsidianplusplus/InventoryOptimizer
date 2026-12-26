@@ -5,8 +5,8 @@ main: cn.panda.inventoryoptimizer.InventoryOptimizer
 description: 根据个人使用习惯整理主背包，静默归位新拾取的物品。
 commands:
   optimize:
-    description: 整理背包，设置锁定格与自动归位，或撤销上次整理。
-    usage: /optimize [all|auto|lock|status|undo|help]
+    description: 用 /optimize gui 打开背包助手，或直接整理背包。
+    usage: /optimize [gui|preview|all|auto|lock|status|undo|help]
     permission: inventoryoptimizer.optimize
 permissions:
   inventoryoptimizer.optimize:

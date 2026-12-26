@@ -25,7 +25,9 @@
 <main>
   <b>SPIGOT / PAPER　·　1.21.11 – 26.4.1</b>
   <h1>InventoryOptimizer</h1>
-  <p>2.0 整理流程与源码索引　·　<a href="README.md">安装和命令</a>　·　<a href="src/main/resources/config.yml">默认配置</a></p>
+  <p>2.1 整理流程与源码索引　·　<a href="README.md">安装和命令</a>　·　<a href="src/main/resources/config.yml">默认配置</a></p>
+  <h2>游戏内菜单</h2>
+  <p>输入 <code>/optimize gui</code>，在首页选择「整理预览」「整理模式」「格子与绑定」「自动归位」「学习记录」或「撤销整理」。预览时可对比原布局和建议布局，确认前会再次检查全部物品。</p>
   <h2>背包格号</h2>
   <table aria-label="前三行是主背包，最下方是快捷栏">
     <tr><td>10</td><td>11</td><td>12</td><td>13</td><td>14</td><td>15</td><td>16</td><td>17</td><td>18</td></tr>
@@ -37,7 +39,7 @@
   <h2>一次拾取如何触发归位</h2>
   <ol>
     <li>玩家曾两次把绿宝石放进第 25 格。每次主动放置计 3 分，每次主手实际使用计 1 分。插件独立记录使用频率和位置分数。</li>
-    <li>总学习次数达到门槛后，只有某一格至少有 6 分且占该材质位置总分的三分之二以上，才会考虑自动归位。锁定格与快捷栏不参加。</li>
+    <li>若在「格子与绑定」中右键第 25 格指定了绿宝石，绑定立即生效。对于没有手动绑定的物品，总学习次数达到门槛后，只有某一格至少有 6 分且占该材质位置总分的三分之二以上，才会考虑自动归位。锁定格与快捷栏不参加。</li>
     <li>插件记录拾取前已占用的格子。连续拾取结束并等待默认 40 刻后，重新检查玩家状态、权限和物品。若第 25 格原本已有物品，本次保留原位。</li>
     <li>符合条件时，插件按一一对应的槽位排列移动物品。撤销时先比对全部 36 格，仅在一致时反向移动当前物品。</li>
   </ol>
@@ -50,7 +52,11 @@
     <dt><a href="src/main/java/cn/panda/inventoryoptimizer/data/PlayerData.java"><code>PlayerData</code></a><br><a href="src/main/java/cn/panda/inventoryoptimizer/data/DataManager.java"><code>DataManager</code></a></dt>
     <dd>按材质衰减历史分数。主线程维护玩家状态，后台线程用独立快照保存偏好并替换旧文件。</dd>
     <dt><a href="src/main/java/cn/panda/inventoryoptimizer/algorithm/InventoryPlanner.java"><code>InventoryPlanner</code></a></dt>
-    <dd>纯 Java 计算目标格和源格的对应关系。手动整理还会对剩余物品按使用频率、类别和数量分组。</dd>
+    <dd>提供智能归位、分类排列和仅压紧三种模式，始终保持物品守恒。</dd>
+    <dt><a href="src/main/java/cn/panda/inventoryoptimizer/algorithm/PreferenceMatcher.java"><code>PreferenceMatcher</code></a></dt>
+    <dd>先处理手动绑定，再用匈牙利算法为有明确偏好的材质选择一组总分最高的槽位。自动归位不尝试次选格。</dd>
+    <dt><a href="src/main/java/cn/panda/inventoryoptimizer/gui/InventoryMenu.java"><code>InventoryMenu</code></a><br><a href="src/main/java/cn/panda/inventoryoptimizer/gui/MenuPage.java"><code>MenuPage</code></a><br><a href="src/main/java/cn/panda/inventoryoptimizer/gui/MenuListener.java"><code>MenuListener</code></a></dt>
+    <dd>用独立的库存持有者标识菜单，验证玩家和权限，阻止图标被移走，下一刻执行菜单操作。</dd>
     <dt><a href="src/main/java/cn/panda/inventoryoptimizer/InventoryService.java"><code>InventoryService</code></a><br><a href="src/main/java/cn/panda/inventoryoptimizer/SlotMoves.java"><code>SlotMoves</code></a></dt>
     <dd>在主线程检查背包状态和锁定格，验证没有重复或丢失源格。只修改变化的格子，写入失败时尝试回滚。</dd>
   </dl>

@@ -1,5 +1,6 @@
 package cn.panda.inventoryoptimizer.data;
 
+import cn.panda.inventoryoptimizer.algorithm.InventoryPlanner.Mode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -48,6 +49,8 @@ class DataManagerTest {
             assertEquals(12, data.preference("STONE", 9));
             assertEquals(0, data.preference("STONE", 40));
             assertEquals(0, data.usage("DIRT"));
+            assertEquals(Mode.SMART, data.mode());
+            assertNull(data.pinnedMaterial(9));
             assertTrue(data.ready(200));
             data.toggleLock(9);
             data.setAutomatic(false);
@@ -60,6 +63,32 @@ class DataManagerTest {
             assertTrue(restored.ready(200));
             assertEquals(Set.of(9), restored.lockedSlots());
             assertFalse(restored.automatic(true));
+        }
+    }
+
+    @Test
+    void savesAndClearsBindingsWithoutLosingUnknownMaterialsOrSortMode() {
+        try (DataManager manager = open()) {
+            PlayerData data = manager.get(id);
+            data.toggleLock(0);
+            data.setMode(Mode.COMPACT);
+            data.togglePin("FUTURE_ITEM", 0);
+            data.togglePin("BOOK", 35);
+        }
+        try (DataManager manager = open()) {
+            PlayerData data = manager.get(id);
+            assertEquals(Mode.COMPACT, data.mode());
+            assertEquals("FUTURE_ITEM", data.pinnedMaterial(0));
+            assertEquals(35, data.pinnedSlot("BOOK"));
+            data.clearLocks();
+            data.clearPins();
+        }
+        try (DataManager manager = open()) {
+            PlayerData data = manager.get(id);
+            assertEquals(Mode.COMPACT, data.mode());
+            assertTrue(data.lockedSlots().isEmpty());
+            assertNull(data.pinnedMaterial(0));
+            assertEquals(-1, data.pinnedSlot("BOOK"));
         }
     }
 
@@ -89,7 +118,8 @@ class DataManagerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"lockedSlots: [0, 1", "lockedSlots: [2, invalid]", "automatic: wrong"})
+    @ValueSource(strings = {"lockedSlots: [0, 1", "lockedSlots: [2, invalid]", "automatic: wrong",
+            "mode: UNKNOWN", "pins: [BOW]", "pins: {BOW: 36}", "pins: {BOOK: 1, BOW: 1}", "pins: {AIR: 2}"})
     void damagedYamlIsPreservedAndProfileStaysDisabledUntilReconnect(String damaged) throws IOException {
         Files.writeString(file(), damaged);
         try (DataManager manager = open()) {
@@ -99,6 +129,9 @@ class DataManagerTest {
             assertFalse(data.ready(0));
             data.recordUse("BOW", 1);
             data.toggleLock(4);
+            data.togglePin("BOOK", 12);
+            data.setMode(Mode.CATEGORY);
+            data.resetLearning();
             manager.unload(id);
         }
         assertEquals(damaged, Files.readString(file()));

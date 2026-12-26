@@ -1,5 +1,6 @@
 package cn.panda.inventoryoptimizer.data;
 
+import cn.panda.inventoryoptimizer.algorithm.InventoryPlanner.Mode;
 import cn.panda.inventoryoptimizer.data.PlayerData.Snapshot;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
@@ -21,15 +22,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.regex.Pattern;
 
 import static cn.panda.inventoryoptimizer.data.PlayerData.SLOT_COUNT;
+import static cn.panda.inventoryoptimizer.data.PlayerData.validMaterial;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 
 public final class DataManager implements AutoCloseable {
-    private static final Pattern MATERIAL = Pattern.compile("[A-Z][A-Z0-9_]*");
-
     private final Path directory;
     private final Logger logger;
     private final Map<UUID, PlayerData> online = new HashMap<>();
@@ -121,6 +120,8 @@ public final class DataManager implements AutoCloseable {
         yaml.set("learningComplete", snapshot.complete());
         yaml.set("automatic", snapshot.automatic());
         yaml.set("lockedSlots", List.copyOf(snapshot.locks()));
+        yaml.set("mode", snapshot.mode().name());
+        snapshot.pins().forEach((slot, type) -> yaml.set("pins." + type, slot));
         snapshot.usage().forEach((type, count) -> yaml.set("itemUsage." + type, count));
         snapshot.preferences().forEach((type, counts) -> {
             for (int i = 0; i < counts.length; i++) {
@@ -133,6 +134,8 @@ public final class DataManager implements AutoCloseable {
     private static Snapshot decode(UUID id, YamlConfiguration yaml) throws InvalidConfigurationException {
         if ((yaml.contains("lockedSlots") && !yaml.isList("lockedSlots"))
                 || (yaml.contains("automatic") && !yaml.isBoolean("automatic"))
+                || (yaml.contains("pins") && !yaml.isConfigurationSection("pins"))
+                || (yaml.contains("mode") && !yaml.isString("mode"))
                 || (yaml.contains("itemUsage") && !yaml.isConfigurationSection("itemUsage"))
                 || (yaml.contains("slotPreference") && !yaml.isConfigurationSection("slotPreference"))) {
             throw new InvalidConfigurationException("玩家数据格式无效");
@@ -168,15 +171,30 @@ public final class DataManager implements AutoCloseable {
             }
             locks.add(slot);
         }
+
+        Mode mode;
+        try {
+            mode = Mode.valueOf(yaml.getString("mode", Mode.SMART.name()));
+        } catch (IllegalArgumentException ex) {
+            throw new InvalidConfigurationException("未知的整理模式", ex);
+        }
+        Map<Integer, String> pins = new HashMap<>();
+        ConfigurationSection bindings = yaml.getConfigurationSection("pins");
+        if (bindings != null) {
+            for (String type : bindings.getKeys(false)) {
+                int slot = bindings.getInt(type);
+                if (!validMaterial(type) || !bindings.isInt(type) || slot < 0 || slot >= SLOT_COUNT
+                        || pins.containsKey(slot)) {
+                    throw new InvalidConfigurationException("物品绑定的槽位无效或重复");
+                }
+                pins.put(slot, type);
+            }
+        }
         // 旧版没有独立的学习进度，按原使用次数恢复。
         long oldTotal = usage.values().stream().mapToLong(Integer::longValue).sum();
         long samples = Math.max(0, yaml.getLong("samples", oldTotal));
         Boolean automatic = yaml.contains("automatic") ? yaml.getBoolean("automatic") : null;
-        return new Snapshot(id, usage, preferences, samples, yaml.getBoolean("learningComplete"), automatic, locks);
-    }
-
-    private static boolean validMaterial(String type) {
-        // 保留尚未识别的材质名，避免切换服务器版本时丢失学习数据。
-        return !type.equals("AIR") && MATERIAL.matcher(type).matches();
+        return new Snapshot(id, usage, preferences, samples, yaml.getBoolean("learningComplete"), automatic,
+                locks, mode, pins);
     }
 }

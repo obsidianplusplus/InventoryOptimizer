@@ -3,6 +3,7 @@ package cn.panda.inventoryoptimizer;
 import cn.panda.inventoryoptimizer.command.OptimizeCommand;
 import cn.panda.inventoryoptimizer.data.DataManager;
 import cn.panda.inventoryoptimizer.listener.InventoryListener;
+import cn.panda.inventoryoptimizer.gui.MenuListener;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.Objects;
@@ -19,6 +20,7 @@ public final class InventoryOptimizer extends JavaPlugin {
         profiles = new DataManager(this);
         InventoryService inventory = new InventoryService(this, profiles, settings);
         getServer().getPluginManager().registerEvents(new InventoryListener(profiles, inventory), this);
+        getServer().getPluginManager().registerEvents(new MenuListener(this), this);
         var optimize = Objects.requireNonNull(getCommand("optimize"));
         optimize.setExecutor(new OptimizeCommand(profiles, inventory, settings));
         getServer().getOnlinePlayers().forEach(player -> profiles.get(player.getUniqueId()));
@@ -31,6 +33,7 @@ public final class InventoryOptimizer extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        getServer().getOnlinePlayers().forEach(MenuListener::closeIfOpen);
         if (profiles != null) profiles.close();
     }
 }

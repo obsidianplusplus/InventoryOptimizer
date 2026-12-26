@@ -1,6 +1,7 @@
 package cn.panda.inventoryoptimizer.command;
 
 import cn.panda.inventoryoptimizer.InventoryService;
+import cn.panda.inventoryoptimizer.gui.InventoryMenu;
 import cn.panda.inventoryoptimizer.Settings;
 import cn.panda.inventoryoptimizer.data.DataManager;
 import cn.panda.inventoryoptimizer.data.PlayerData;
@@ -15,7 +16,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 public final class OptimizeCommand implements TabExecutor {
-    private static final List<String> OPTIONS = List.of("all", "auto", "lock", "status", "undo", "help");
+    private static final List<String> OPTIONS = List.of("gui", "preview", "all", "auto", "lock", "status", "undo", "help");
     private final DataManager profiles;
     private final InventoryService inventory;
     private final Settings settings;
@@ -42,9 +43,11 @@ public final class OptimizeCommand implements TabExecutor {
             help(player);
             return true;
         }
+        InventoryMenu menu = new InventoryMenu(player, data, inventory, settings);
         switch (action) {
-            case "", "all" -> report(player, inventory.optimize(player, action.equals("all")), false);
-            case "undo" -> report(player, inventory.undo(player), true);
+            case "gui", "preview" -> menu.open(action.equals("preview"));
+            case "", "all" -> menu.report(inventory.optimize(player, action.equals("all")), false);
+            case "undo" -> menu.report(inventory.undo(player), true);
             case "status" -> status(player, data);
             case "auto" -> {
                 if (args.length == 1) {
@@ -79,22 +82,12 @@ public final class OptimizeCommand implements TabExecutor {
         String state = !data.automatic(settings.automaticByDefault()) ? "关闭"
                 : data.ready(settings.learningThreshold()) ? "开启" : "学习中";
         player.sendMessage("§a自动归位 " + state + " §7· 已学习 " + data.samples() + " 次 · 启用门槛 "
-                + settings.learningThreshold() + " 次\n§7手动锁定 " + (locks.isEmpty() ? "无" : locks));
-    }
-
-    private void report(Player player, InventoryService.Result result, boolean undo) {
-        player.sendMessage(switch (result) {
-            case CHANGED -> undo ? "§a已撤销上次整理。" : "§a已整理。§7" + settings.undoSeconds() + " 秒内可用 /optimize undo 撤销。";
-            case UNCHANGED -> "§7背包已就位。";
-            case BUSY -> "§7请在生存或冒险模式下关闭容器，放下光标物品并停止使用手中物品后再试。";
-            case EXPIRED -> "§7没有可撤销的整理。";
-            case STALE -> "§7背包物品已变化，无法安全撤销。";
-            case LOCKED -> "§7撤销会影响当前手持格或锁定格，请先切换手持格或解除相应锁定。";
-        });
+                + settings.learningThreshold() + " 次\n§7整理模式 " + InventoryMenu.label(data.mode()) + " · 手动锁定 " + (locks.isEmpty() ? "无" : locks));
     }
 
     private static void help(Player player) {
-        player.sendMessage("§a/optimize §7整理主背包；加 all 可按习惯调整快捷栏。\n"
+        player.sendMessage("§a/optimize gui §7打开背包助手。 §a/optimize preview §7预览整理效果。\n"
+                + "§a/optimize §7按所选模式整理主背包。加 all 可按习惯调整快捷栏。\n"
                 + "§a/optimize lock [1-36] §7锁定或解锁一格，省略格号时使用当前手持格。\n"
                 + "§a/optimize auto on|off §7开关拾取归位。\n"
                 + "§a/optimize status §7查看偏好。 §a/optimize undo §7撤销上次整理。");

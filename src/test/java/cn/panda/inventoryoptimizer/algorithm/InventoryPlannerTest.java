@@ -1,5 +1,6 @@
 package cn.panda.inventoryoptimizer.algorithm;
 
+import cn.panda.inventoryoptimizer.algorithm.InventoryPlanner.Mode;
 import cn.panda.inventoryoptimizer.algorithm.InventoryPlanner.Stack;
 import org.junit.jupiter.api.Test;
 
@@ -148,6 +149,104 @@ class InventoryPlannerTest {
     }
 
     @Test
+    void maximumWeightMatchesExhaustiveSearchOnSmallRectangularMatrices() {
+        Random random = new Random(211);
+        for (int trial = 0; trial < 200; trial++) {
+            int rows = 1 + random.nextInt(5);
+            int cols = rows + random.nextInt(3);
+            long[][] weights = new long[rows][cols];
+            for (long[] row : weights) Arrays.setAll(row, i -> random.nextInt(8));
+            int[] assignment = PreferenceMatcher.maximize(weights, rows);
+            assertEquals(rows, Arrays.stream(assignment).distinct().count());
+            long actual = 0;
+            for (int row = 0; row < rows; row++) actual += weights[row][assignment[row]];
+            assertEquals(bestScore(weights, 0, 0), actual);
+        }
+    }
+
+    private static long bestScore(long[][] weights, int row, int occupied) {
+        if (row == weights.length) return 0;
+        long best = 0;
+        for (int slot = 0; slot < weights[row].length; slot++) {
+            if ((occupied & (1 << slot)) != 0) continue;
+            long score = weights[row][slot] + bestScore(weights, row + 1, occupied | (1 << slot));
+            best = Math.max(best, score);
+        }
+        return best;
+    }
+
+    @Test
+    void globalAssignmentBeatsGreedySelectionWithoutSpeculativeAutoMoves() {
+        slots[12] = PICK;
+        slots[13] = BREAD;
+        habits.prefer(PICK, 19, 12);
+        habits.prefer(PICK, 20, 8);
+        habits.prefer(BREAD, 19, 6);
+        // 12²/20 = 7.2 to the pick alone, versus 6 + 8²/20 = 9.2 to the pair.
+        int[] smart = plan(slots, habits, Set.of(), false);
+        assertEquals(13, smart[19]);
+        assertEquals(12, smart[20]);
+        int[] auto = plan(slots, habits, Set.of(), true);
+        assertEquals(13, auto[19]);
+        assertEquals(12, auto[12]);
+        assertEquals(20, auto[20]);
+        assertEquals(12, plan(slots, habits, Set.of(20), false)[19]);
+        assertNotEquals(12, plan(slots, habits, Set.of(19), false)[20]);
+    }
+
+    @Test
+    void pinnedMaterialBeatsLearnedHabitsAndRespectsBothKindsOfLocks() {
+        slots[12] = PICK;
+        slots[13] = BREAD;
+        habits.pins.put(19, BREAD.material());
+        habits.prefer(PICK, 19, Integer.MAX_VALUE);
+        habits.prefer(BREAD, 21, 30);
+        assertTrue(InventoryPlanner.canAutoPlace(BREAD.material(), habits, Set.of()));
+        for (boolean auto : new boolean[]{false, true}) {
+            assertEquals(13, plan(slots, habits, Set.of(), auto)[19]);
+            assertEquals(19, plan(slots, habits, Set.of(19), auto)[19]);
+            assertEquals(12, plan(slots, habits, Set.of(13), auto)[19]);
+        }
+        slots[13] = null;
+        assertEquals(12, plan(slots, habits, Set.of(), false)[19]);
+    }
+
+    @Test
+    void pinnedPickupWorksBeforeLearningButNeverEjectsUnrelatedItems() {
+        slots[12] = PICK;
+        habits.pins.put(20, PICK.material());
+        assertTrue(InventoryPlanner.canAutoPlace(PICK.material(), habits, Set.of()));
+        assertFalse(InventoryPlanner.canAutoPlace(PICK.material(), habits, Set.of(20)));
+        assertEquals(12, plan(slots, habits, Set.of(), true)[20]);
+        slots[20] = BREAD;
+        assertArrayEquals(IDENTITY, plan(slots, habits, Set.of(), true));
+        habits.pins.clear();
+        habits.pins.put(3, PICK.material());
+        assertFalse(InventoryPlanner.canAutoPlace(PICK.material(), habits, Set.of()));
+    }
+
+    @Test
+    void alternateModesKeepHotbarAndLockedSlotsAndIgnorePins() {
+        slots[1] = BREAD;
+        slots[11] = WOOL;
+        slots[14] = new Stack("ARROW", 5, false);
+        slots[17] = PICK;
+        slots[20] = BREAD;
+        habits.pins.put(5, PICK.material());
+        habits.prefer(BREAD, 27, 15);
+        habits.usage.put(WOOL.material(), 100);
+        int[] compact = plan(slots, habits, Set.of(10), false, Mode.COMPACT);
+        int[] category = plan(slots, habits, Set.of(10), false, Mode.CATEGORY);
+        for (int[] plan : new int[][]{compact, category}) {
+            assertArrayEquals(Arrays.copyOf(IDENTITY, 9), Arrays.copyOf(plan, 9));
+            assertEquals(10, plan[10]);
+            assertArrayEquals(IDENTITY, Arrays.stream(plan).sorted().toArray());
+        }
+        assertArrayEquals(new int[]{11, 10, 14, 17, 20}, Arrays.copyOfRange(compact, 9, 14));
+        assertArrayEquals(new int[]{17, 10, 14, 20, 11}, Arrays.copyOfRange(category, 9, 14));
+    }
+
+    @Test
     void rejectsWholePlayerInventoryIncludingEquipment() {
         assertThrows(IllegalArgumentException.class, () -> plan(new Stack[41], habits, Set.of(), false));
     }
@@ -191,6 +290,7 @@ class InventoryPlannerTest {
 
     private static final class Habits implements InventoryPlanner.Preferences {
         private final Map<String, Integer> usage = new HashMap<>();
+        private final Map<Integer, String> pins = new HashMap<>();
         private final Map<String, int[]> placements = new HashMap<>();
 
         void prefer(Stack stack, int slot, int points) {
@@ -199,6 +299,10 @@ class InventoryPlannerTest {
 
         @Override public int usage(String material) {
             return usage.getOrDefault(material, 0);
+        }
+
+        @Override public String pinnedMaterial(int slot) {
+            return pins.get(slot);
         }
 
         @Override public int preference(String material, int slot) {

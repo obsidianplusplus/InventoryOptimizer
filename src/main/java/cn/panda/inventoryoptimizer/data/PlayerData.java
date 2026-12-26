@@ -1,24 +1,31 @@
 package cn.panda.inventoryoptimizer.data;
 
 import cn.panda.inventoryoptimizer.algorithm.InventoryPlanner;
+import cn.panda.inventoryoptimizer.algorithm.InventoryPlanner.Mode;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /** 玩家状态由主线程维护，异步保存只读取独立的快照。 */
 public final class PlayerData implements InventoryPlanner.Preferences {
     static final int SLOT_COUNT = 36;
     private static final int USAGE_WINDOW = 256;
     private static final int PREFERENCE_LIMIT = 48;
+    private static final Pattern MATERIAL = Pattern.compile("[A-Z][A-Z0-9_]*");
 
     private final UUID id;
     private final Map<String, Integer> usage = new HashMap<>();
     private final Map<String, int[]> preferences = new HashMap<>();
     private final Set<Integer> locks = new TreeSet<>();
+    private final Map<Integer, String> pins = new TreeMap<>();
+    private Mode mode = Mode.SMART;
     private long samples;
     private boolean complete;
     private Boolean automatic;
@@ -42,6 +49,15 @@ public final class PlayerData implements InventoryPlanner.Preferences {
     @Override
     public int usage(String material) {
         return usage.getOrDefault(material, 0);
+    }
+
+    public List<String> topMaterials(int limit) {
+        if (limit <= 0) return List.of();
+        return usage.entrySet().stream()
+                .sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry::getKey))
+                .limit(limit)
+                .map(Map.Entry::getKey)
+                .toList();
     }
 
     @Override
@@ -90,6 +106,16 @@ public final class PlayerData implements InventoryPlanner.Preferences {
         return samples;
     }
 
+    /** 只遗忘行为样本，手动设定的布局和开关保持不变。 */
+    public void resetLearning() {
+        if (!available || (samples == 0 && !complete && usage.isEmpty() && preferences.isEmpty())) return;
+        usage.clear();
+        preferences.clear();
+        samples = 0;
+        complete = false;
+        dirty = true;
+    }
+
     public boolean ready(int threshold) {
         if (available && !complete && samples >= threshold) {
             complete = true;
@@ -109,6 +135,51 @@ public final class PlayerData implements InventoryPlanner.Preferences {
         }
     }
 
+    public Mode mode() {
+        return mode;
+    }
+
+    public void setMode(Mode mode) {
+        if (available && mode != null && this.mode != mode) {
+            this.mode = mode;
+            dirty = true;
+        }
+    }
+
+    static boolean validMaterial(String type) {
+        // 保留其他服务器版本的合法材质名，同时禁止 YAML 路径分隔符。
+        return type != null && !type.equals("AIR") && MATERIAL.matcher(type).matches();
+    }
+
+    @Override
+    public String pinnedMaterial(int slot) {
+        return pins.get(slot);
+    }
+
+    public int pinnedSlot(String material) {
+        for (var entry : pins.entrySet()) {
+            if (entry.getValue().equals(material)) return entry.getKey();
+        }
+        return -1;
+    }
+
+    /** 同种材质只能指定一个位置。重复指定同一位置会取消绑定。 */
+    public boolean togglePin(String material, int slot) {
+        if (!available || slot < 0 || slot >= SLOT_COUNT || !validMaterial(material)) return false;
+        dirty = true;
+        int previous = pinnedSlot(material);
+        if (previous >= 0) pins.remove(previous);
+        if (previous == slot) return false;
+        pins.put(slot, material);
+        return true;
+    }
+
+    public void clearPins() {
+        if (!available || pins.isEmpty()) return;
+        pins.clear();
+        dirty = true;
+    }
+
     public Set<Integer> lockedSlots() {
         return Collections.unmodifiableSet(locks);
     }
@@ -121,8 +192,15 @@ public final class PlayerData implements InventoryPlanner.Preferences {
         return false;
     }
 
+    public void clearLocks() {
+        if (!available || locks.isEmpty()) return;
+        locks.clear();
+        dirty = true;
+    }
+
     record Snapshot(UUID id, Map<String, Integer> usage, Map<String, int[]> preferences,
-                    long samples, boolean complete, Boolean automatic, Set<Integer> locks) {}
+                    long samples, boolean complete, Boolean automatic, Set<Integer> locks,
+                    Mode mode, Map<Integer, String> pins) {}
 
     PlayerData(Snapshot snapshot) {
         this(snapshot.id());
@@ -132,6 +210,8 @@ public final class PlayerData implements InventoryPlanner.Preferences {
         complete = snapshot.complete();
         automatic = snapshot.automatic();
         locks.addAll(snapshot.locks());
+        mode = snapshot.mode();
+        pins.putAll(snapshot.pins());
     }
 
     Snapshot takeChanges() {
@@ -139,6 +219,7 @@ public final class PlayerData implements InventoryPlanner.Preferences {
         Map<String, int[]> copy = new HashMap<>();
         preferences.forEach((type, counts) -> copy.put(type, counts.clone()));
         dirty = false;
-        return new Snapshot(id, Map.copyOf(usage), copy, samples, complete, automatic, new TreeSet<>(locks));
+        return new Snapshot(id, Map.copyOf(usage), copy, samples, complete, automatic, new TreeSet<>(locks),
+                mode, new TreeMap<>(pins));
     }
 }

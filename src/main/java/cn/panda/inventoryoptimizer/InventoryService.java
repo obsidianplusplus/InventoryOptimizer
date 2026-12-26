@@ -1,6 +1,7 @@
 package cn.panda.inventoryoptimizer;
 
 import cn.panda.inventoryoptimizer.algorithm.InventoryPlanner;
+import cn.panda.inventoryoptimizer.algorithm.InventoryPlanner.Mode;
 import cn.panda.inventoryoptimizer.algorithm.InventoryPlanner.Stack;
 import cn.panda.inventoryoptimizer.data.DataManager;
 import cn.panda.inventoryoptimizer.data.PlayerData;
@@ -16,6 +17,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -25,6 +27,18 @@ import static cn.panda.inventoryoptimizer.SlotMoves.SIZE;
 /** 读取背包、验证排列和写入物品均在主线程的同一刻完成。 */
 public final class InventoryService {
     public enum Result { CHANGED, UNCHANGED, BUSY, EXPIRED, STALE, LOCKED }
+
+    public record Preview(ItemStack[] before, int[] source, int[] inverse, boolean includeHotbar, Mode mode) {
+        public boolean changed(int slot) {
+            return !Objects.equals(before[slot], before[source[slot]]);
+        }
+
+        public int changes() {
+            int count = 0;
+            for (int i = 0; i < SIZE; i++) if (changed(i)) count++;
+            return count;
+        }
+    }
 
     private record Undo(ItemStack[] expected, int[] inverse, long expires) {}
     private record Pickups(Set<Integer> occupied, Set<String> materials) {}
@@ -47,7 +61,7 @@ public final class InventoryService {
         return item == null || item.getType().isAir();
     }
 
-    private static boolean safe(Player player) {
+    public static boolean safe(Player player) {
         return player.isOnline() && !player.isDead()
                 && (player.getGameMode() == GameMode.SURVIVAL || player.getGameMode() == GameMode.ADVENTURE)
                 && player.getOpenInventory().getType() == InventoryType.CRAFTING
@@ -81,8 +95,8 @@ public final class InventoryService {
         Long resume = resumeAt.get(id);
         if (resume != null && System.nanoTime() - resume < 0) return;
         PlayerData data = profiles.get(id);
-        if (!data.automatic(settings.automaticByDefault()) || !data.ready(settings.learningThreshold())) return;
-
+        if (!data.automatic(settings.automaticByDefault())) return;
+        if (!data.ready(settings.learningThreshold()) && data.pinnedSlot(material) < 0) return;
         if (!pending.containsKey(id) && !InventoryPlanner.canAutoPlace(material, data, data.lockedSlots())) return;
         if (!safe(player)) {
             cancelPending(id);
@@ -108,22 +122,59 @@ public final class InventoryService {
             PlayerData current = profiles.get(id);
             if (!current.automatic(settings.automaticByDefault())) return;
             pause(id);
-            arrange(player, current, false, pickups);
+            arrange(player, current, false, pickups, null);
         }, settings.delayTicks());
         pending.put(id, new Pending(pickups, task));
     }
 
     public Result optimize(Player player, boolean includeHotbar) {
         pause(player.getUniqueId());
-        return arrange(player, profiles.get(player.getUniqueId()), includeHotbar, null);
+        return arrange(player, profiles.get(player.getUniqueId()), includeHotbar, null, null);
     }
 
-    private Result arrange(Player player, PlayerData data, boolean includeHotbar, Pickups pickups) {
+    public int undoSecondsLeft(UUID id) {
+        Undo entry = undo.get(id);
+        if (entry == null) return 0;
+        return (int) Math.max(0, Math.ceil((entry.expires() - System.nanoTime()) / 1_000_000_000.0));
+    }
+
+    public Preview preview(Player player, boolean includeHotbar) {
+        PlayerData data = profiles.get(player.getUniqueId());
+        ItemStack[] contents = snapshot(player.getInventory().getStorageContents());
+        if (!data.available() || contents.length != SIZE) return null;
+        return plan(player.getInventory(), contents, data, includeHotbar, null);
+    }
+
+    public Result apply(Player player, Preview preview) {
+        pause(player.getUniqueId());
+        return arrange(player, profiles.get(player.getUniqueId()), preview.includeHotbar(), null, preview);
+    }
+
+    private Result arrange(Player player, PlayerData data, boolean includeHotbar, Pickups pickups, Preview preview) {
         if (!data.available() || !safe(player)) return Result.BUSY;
         PlayerInventory inventory = player.getInventory();
         ItemStack[] before = inventory.getStorageContents();
         if (before.length != SIZE) return Result.BUSY;
 
+        Preview next = plan(inventory, before, data, includeHotbar, pickups);
+        // 打开菜单后可能发生拾取、切换手持格或其他插件改动，必须重新计算并比对。
+        if (preview != null && (next.mode() != preview.mode() || !Arrays.equals(before, preview.before())
+                || !Arrays.equals(next.source(), preview.source()))) return Result.STALE;
+        if (next.changes() == 0) return Result.UNCHANGED;
+
+        int[] order = next.source();
+        ItemStack[] expected = new ItemStack[SIZE];
+        for (int i = 0; i < SIZE; i++) expected[i] = before[order[i]];
+        // 快照只用于比对。撤销按反向排列移动当前物品，绝不从旧快照发放物品。
+        ItemStack[] check = snapshot(expected);
+        SlotMoves.write(snapshot(before), order, inventory::setItem);
+        undo.put(player.getUniqueId(), new Undo(check, next.inverse(),
+                System.nanoTime() + TimeUnit.SECONDS.toNanos(settings.undoSeconds())));
+        return Result.CHANGED;
+    }
+
+    private static Preview plan(PlayerInventory inventory, ItemStack[] before, PlayerData data,
+                                boolean includeHotbar, Pickups pickups) {
         Set<Integer> locked = new HashSet<>(data.lockedSlots());
         locked.add(inventory.getHeldItemSlot());
         if (!includeHotbar) {
@@ -143,18 +194,9 @@ public final class InventoryService {
             }
         }
 
-        int[] plan = InventoryPlanner.plan(input, data, locked, automatic);
-        int[] inverse = SlotMoves.inverse(plan, locked);
-        ItemStack[] expected = new ItemStack[SIZE];
-        for (int i = 0; i < SIZE; i++) expected[i] = before[plan[i]];
-        if (Arrays.equals(before, expected)) return Result.UNCHANGED;
-
-        // 快照只用于比对。撤销按反向排列移动当前物品，绝不从旧快照发放物品。
-        ItemStack[] check = snapshot(expected);
-        SlotMoves.write(snapshot(before), plan, inventory::setItem);
-        undo.put(player.getUniqueId(), new Undo(check, inverse,
-                System.nanoTime() + TimeUnit.SECONDS.toNanos(settings.undoSeconds())));
-        return Result.CHANGED;
+        Mode mode = automatic || includeHotbar ? Mode.SMART : data.mode();
+        int[] order = InventoryPlanner.plan(input, data, locked, automatic, mode);
+        return new Preview(before, order, SlotMoves.inverse(order, locked), includeHotbar, mode);
     }
 
     public Result undo(Player player) {
