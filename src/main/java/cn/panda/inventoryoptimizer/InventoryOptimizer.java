@@ -1,54 +1,36 @@
 package cn.panda.inventoryoptimizer;
 
+import cn.panda.inventoryoptimizer.command.OptimizeCommand;
 import cn.panda.inventoryoptimizer.data.DataManager;
 import cn.panda.inventoryoptimizer.listener.InventoryListener;
-import cn.panda.inventoryoptimizer.listener.PlayerListener;
-import cn.panda.inventoryoptimizer.task.LearningNotificationTask;
-import cn.panda.inventoryoptimizer.command.OptimizeCommand;
-import org.bukkit.Bukkit;
-import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
-public class InventoryOptimizer extends JavaPlugin {
+import java.util.Objects;
 
-    private DataManager dataManager;
-    private static InventoryOptimizer instance;
+public final class InventoryOptimizer extends JavaPlugin {
+    public static final String PERMISSION = "inventoryoptimizer.optimize";
+
+    private DataManager profiles;
 
     @Override
     public void onEnable() {
-        instance = this;
-        saveDefaultConfig(); // 保存默认配置
-
-        dataManager = new DataManager(this);
-
-        // 注册事件监听器
-        getServer().getPluginManager().registerEvents(new InventoryListener(this), this);
-        getServer().getPluginManager().registerEvents(new PlayerListener(this), this);
-
-        // 注册命令
-        getCommand("optimize").setExecutor(new OptimizeCommand(this));
-
-        // 启动定时任务，检查是否可以通知玩家
-        startLearningNotificationTask();
-
-        getLogger().info("InventoryOptimizer 插件已启用!");
+        saveDefaultConfig();
+        Settings settings = Settings.read(getConfig());
+        profiles = new DataManager(this);
+        InventoryService inventory = new InventoryService(this, profiles, settings);
+        getServer().getPluginManager().registerEvents(new InventoryListener(profiles, inventory), this);
+        var optimize = Objects.requireNonNull(getCommand("optimize"));
+        optimize.setExecutor(new OptimizeCommand(profiles, inventory, settings));
+        getServer().getOnlinePlayers().forEach(player -> profiles.get(player.getUniqueId()));
+        long interval = settings.saveSeconds() * 20L;
+        getServer().getScheduler().runTaskTimer(this, () -> {
+            inventory.expireUndo();
+            profiles.flush();
+        }, interval, interval);
     }
 
     @Override
     public void onDisable() {
-        getLogger().info("InventoryOptimizer 插件已禁用!");
-    }
-
-    public DataManager getDataManager() {
-        return dataManager;
-    }
-
-    public static InventoryOptimizer getInstance() {
-        return instance;
-    }
-
-    private void startLearningNotificationTask() {
-        long delay = getConfig().getLong("learning_check_interval", 300L) * 20L; // 默认 5 分钟检查一次
-        new LearningNotificationTask(this).runTaskTimerAsynchronously(this, delay, delay);
+        if (profiles != null) profiles.close();
     }
 }

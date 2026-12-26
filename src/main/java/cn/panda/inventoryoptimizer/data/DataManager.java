@@ -1,108 +1,182 @@
 package cn.panda.inventoryoptimizer.data;
 
-import cn.panda.inventoryoptimizer.InventoryOptimizer;
-import org.bukkit.entity.Player;
-
-import java.io.File;
-import java.io.IOException;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.UUID;
+import cn.panda.inventoryoptimizer.data.PlayerData.Snapshot;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.Material;
+import org.bukkit.plugin.java.JavaPlugin;
 
-public class DataManager {
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+import java.util.regex.Pattern;
 
-    private final InventoryOptimizer plugin;
-    private final Map<UUID, PlayerData> playerDataCache = new HashMap<>();
-    private final File dataFolder;
+import static cn.panda.inventoryoptimizer.data.PlayerData.SLOT_COUNT;
+import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
+import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 
-    public DataManager(InventoryOptimizer plugin) {
-        this.plugin = plugin;
-        this.dataFolder = new File(plugin.getDataFolder(), "playerdata");
-        if (!this.dataFolder.exists()) {
-            this.dataFolder.mkdirs();
-        }
+public final class DataManager implements AutoCloseable {
+    private static final Pattern MATERIAL = Pattern.compile("[A-Z][A-Z0-9_]*");
+
+    private final Path directory;
+    private final Logger logger;
+    private final Map<UUID, PlayerData> online = new HashMap<>();
+    private final Map<UUID, Snapshot> pending = new ConcurrentHashMap<>();
+    private final ExecutorService writer = Executors.newSingleThreadExecutor(
+            Thread.ofPlatform().daemon().name("InventoryOptimizer-save").factory());
+
+    public DataManager(JavaPlugin plugin) {
+        this(plugin.getDataFolder().toPath().resolve("playerdata"), plugin.getLogger());
     }
 
-    public PlayerData getOrCreatePlayerData(Player player) {
-        return playerDataCache.computeIfAbsent(player.getUniqueId(), uuid -> loadPlayerData(player.getUniqueId()));
+    DataManager(Path directory, Logger logger) {
+        this.directory = directory;
+        this.logger = logger;
     }
 
-    public PlayerData getPlayerData(UUID playerId) {
-        return playerDataCache.get(playerId);
+    public PlayerData get(UUID id) {
+        return online.computeIfAbsent(id, this::load);
     }
 
-    public void savePlayerData(PlayerData playerData) {
-        File playerFile = new File(dataFolder, playerData.getPlayerId() + ".yml");
-        YamlConfiguration config = YamlConfiguration.loadConfiguration(playerFile);
-
-        // 保存物品使用计数
-        playerData.getItemUsageCount().forEach((material, count) -> config.set("itemUsage." + material.toString(), count));
-
-        // 保存槽位偏好
-        playerData.getSlotPreference().forEach((material, slotCounts) ->
-                slotCounts.forEach((slot, count) -> config.set("slotPreference." + material.toString() + "." + slot, count))
-        );
-
-        config.set("learningComplete", playerData.isLearningComplete());
-
+    private PlayerData load(UUID id) {
+        // 玩家快速重连时，退出前的数据可能仍在等待写入。
+        Snapshot queued = pending.get(id);
+        if (queued != null) return new PlayerData(queued);
+        Path path = directory.resolve(id + ".yml");
+        if (Files.notExists(path)) return new PlayerData(id);
         try {
-            config.save(playerFile);
-        } catch (IOException e) {
-            plugin.getLogger().severe("无法保存玩家数据 " + playerData.getPlayerId() + ": " + e.getMessage());
+            YamlConfiguration yaml = new YamlConfiguration();
+            yaml.load(path.toFile());
+            return new PlayerData(decode(id, yaml));
+        } catch (IOException | InvalidConfigurationException | RuntimeException ex) {
+            logger.log(Level.SEVERE, "无法读取玩家数据，已暂停该玩家的背包优化，修复文件后重新登录：" + path, ex);
+            return PlayerData.unavailable(id);
         }
     }
 
-    public PlayerData loadPlayerData(UUID playerId) {
-        File playerFile = new File(dataFolder, playerId + ".yml");
-        if (!playerFile.exists()) {
-            return new PlayerData(playerId);
+    public void unload(UUID id) {
+        PlayerData data = online.remove(id);
+        if (data != null) stage(data);
+        if (pending.containsKey(id)) writer.execute(() -> save(id));
+    }
+
+    private void stage(PlayerData data) {
+        Snapshot snapshot = data.takeChanges();
+        if (snapshot != null) pending.put(snapshot.id(), snapshot);
+    }
+
+    public void flush() {
+        online.values().forEach(this::stage);
+        if (!pending.isEmpty()) writer.execute(() -> pending.keySet().forEach(this::save));
+    }
+
+    @Override
+    public void close() {
+        flush();
+        writer.close(); // 插件类加载器关闭前，等待已提交的写入完成。
+        online.clear();
+        if (!pending.isEmpty()) logger.severe("玩家数据未能写入磁盘：" + pending.keySet());
+    }
+
+    private void save(UUID id) {
+        Snapshot snapshot = pending.get(id);
+        if (snapshot == null) return;
+        try {
+            Files.createDirectories(directory);
+            Path file = directory.resolve(id + ".yml");
+            Path tmp = Files.createTempFile(directory, id.toString(), ".tmp");
+            try {
+                Files.writeString(tmp, encode(snapshot));
+                try {
+                    Files.move(tmp, file, ATOMIC_MOVE, REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException ex) {
+                    Files.move(tmp, file, REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(tmp);
+            }
+            // 保存期间可能已经提交更新的快照，只移除本次保存的版本。
+            pending.remove(id, snapshot);
+        } catch (IOException | RuntimeException ex) {
+            // 即使玩家已退出也保留快照，下次 flush 时重试。
+            logger.log(Level.SEVERE, "无法保存玩家数据：" + id, ex);
+        }
+    }
+
+    private static String encode(Snapshot snapshot) {
+        YamlConfiguration yaml = new YamlConfiguration();
+        yaml.set("samples", snapshot.samples());
+        yaml.set("learningComplete", snapshot.complete());
+        yaml.set("automatic", snapshot.automatic());
+        yaml.set("lockedSlots", List.copyOf(snapshot.locks()));
+        snapshot.usage().forEach((type, count) -> yaml.set("itemUsage." + type, count));
+        snapshot.preferences().forEach((type, counts) -> {
+            for (int i = 0; i < counts.length; i++) {
+                if (counts[i] > 0) yaml.set("slotPreference." + type + "." + i, counts[i]);
+            }
+        });
+        return yaml.saveToString();
+    }
+
+    private static Snapshot decode(UUID id, YamlConfiguration yaml) throws InvalidConfigurationException {
+        if ((yaml.contains("lockedSlots") && !yaml.isList("lockedSlots"))
+                || (yaml.contains("automatic") && !yaml.isBoolean("automatic"))
+                || (yaml.contains("itemUsage") && !yaml.isConfigurationSection("itemUsage"))
+                || (yaml.contains("slotPreference") && !yaml.isConfigurationSection("slotPreference"))) {
+            throw new InvalidConfigurationException("玩家数据格式无效");
         }
 
-        YamlConfiguration config = YamlConfiguration.loadConfiguration(playerFile);
-        PlayerData playerData = new PlayerData(playerId);
+        Map<String, Integer> usage = new HashMap<>();
+        ConfigurationSection items = yaml.getConfigurationSection("itemUsage");
+        if (items != null) {
+            for (String type : items.getKeys(false)) {
+                int count = items.getInt(type);
+                if (validMaterial(type) && count > 0) usage.put(type, count);
+            }
+        }
 
-        // 加载物品使用计数
-        if (config.getConfigurationSection("itemUsage") != null) {
-            for (String key : config.getConfigurationSection("itemUsage").getKeys(false)) {
-                try {
-                    Material material = Material.valueOf(key);
-                    playerData.getItemUsageCount().put(material, config.getInt("itemUsage." + key));
-                } catch (IllegalArgumentException e) {
-                    plugin.getLogger().warning("无效的物品类型在玩家数据中: " + key);
+        Map<String, int[]> preferences = new HashMap<>();
+        ConfigurationSection slots = yaml.getConfigurationSection("slotPreference");
+        if (slots != null) {
+            for (String type : slots.getKeys(false)) {
+                ConfigurationSection scores = slots.getConfigurationSection(type);
+                if (!validMaterial(type) || scores == null) continue;
+                for (int i = 0; i < SLOT_COUNT; i++) {
+                    int count = scores.getInt(Integer.toString(i));
+                    if (count > 0) preferences.computeIfAbsent(type, key -> new int[SLOT_COUNT])[i] = count;
                 }
             }
         }
 
-        // 加载槽位偏好
-        if (config.getConfigurationSection("slotPreference") != null) {
-            for (String materialKey : config.getConfigurationSection("slotPreference").getKeys(false)) {
-                try {
-                    Material material = Material.valueOf(materialKey);
-                    if (config.getConfigurationSection("slotPreference." + materialKey) != null) {
-                        for (String slotKey : config.getConfigurationSection("slotPreference." + materialKey).getKeys(false)) {
-                            try {
-                                int slot = Integer.parseInt(slotKey);
-                                playerData.incrementSlotPreference(material, slot);
-                            } catch (NumberFormatException e) {
-                                plugin.getLogger().warning("无效的槽位编号在玩家数据中: " + slotKey);
-                            }
-                        }
-                    }
-                } catch (IllegalArgumentException e) {
-                    plugin.getLogger().warning("无效的物品类型在玩家偏好数据中: " + materialKey);
-                }
+        Set<Integer> locks = new HashSet<>();
+        // 锁定信息不完整时暂停整理，避免误动玩家指定的物品。
+        for (Object entry : yaml.getList("lockedSlots", List.of())) {
+            if (!(entry instanceof Integer slot) || slot < 0 || slot >= SLOT_COUNT) {
+                throw new InvalidConfigurationException("锁定槽位无效");
             }
+            locks.add(slot);
         }
-
-        playerData.setLearningComplete(config.getBoolean("learningComplete", false));
-
-        playerDataCache.put(playerId, playerData);
-        return playerData;
+        // 旧版没有独立的学习进度，按原使用次数恢复。
+        long oldTotal = usage.values().stream().mapToLong(Integer::longValue).sum();
+        long samples = Math.max(0, yaml.getLong("samples", oldTotal));
+        Boolean automatic = yaml.contains("automatic") ? yaml.getBoolean("automatic") : null;
+        return new Snapshot(id, usage, preferences, samples, yaml.getBoolean("learningComplete"), automatic, locks);
     }
 
-    public void unloadPlayerData(UUID playerId) {
-        playerDataCache.remove(playerId);
+    private static boolean validMaterial(String type) {
+        // 保留尚未识别的材质名，避免切换服务器版本时丢失学习数据。
+        return !type.equals("AIR") && MATERIAL.matcher(type).matches();
     }
 }
