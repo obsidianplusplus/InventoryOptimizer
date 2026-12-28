@@ -67,7 +67,10 @@ class PlayerDataTest {
         assertEquals(3, data.preference("BOW", 17));
         assertFalse(data.ready(3));
         assertTrue(data.ready(2));
-        assertTrue(data.ready(200));
+        assertFalse(data.ready(200));
+        assertFalse(data.takeChanges().complete());
+        assertTrue(data.ready(2));
+        assertNull(data.takeChanges());
     }
 
     @Test

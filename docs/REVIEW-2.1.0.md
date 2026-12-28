@@ -2,9 +2,35 @@
 
 [返回使用指南](../README.md) · [实现原理](PRINCIPLES.md) · [审查基线 f89de02](https://github.com/obsidianplusplus/InventoryOptimizer/tree/f89de02f4100e2e6ae9803b848294f33ed8ad66b)
 
-本次审查覆盖全部 13 个生产 Java 文件、6 个测试类、配置、构建流程与说明页。下文记录 **2.1.0 的现有行为和待实施建议**。复现使用隔离环境与临时玩家数据。版本、行号和结果均指向上述提交。
+本次审查覆盖 2.1.0 的全部 13 个生产 Java 文件、6 个测试类、配置、构建流程与说明页。原始复现使用隔离环境与临时玩家数据。文中带行号的源码链接固定指向审查基线。
 
-## 结论与修复顺序
+## 2.1.1 修复记录
+
+2.1.1 已处理下列 11 项问题。后文保留 2.1.0 的原始现象和验收条件，便于将来复查。现行行为见[实现原理](PRINCIPLES.md)。
+
+| 优先级 | 修复结果 | 回归检查 |
+| --- | --- | --- |
+| P1 | [存档解码](../src/main/java/cn/panda/inventoryoptimizer/data/ProfileCodec.java)拒绝错误类型、越界值、未知字段和重复键，损坏文件保持原样。 | [DataManagerTest](../src/test/java/cn/panda/inventoryoptimizer/data/DataManagerTest.java) 覆盖非法字段、旧档迁移、重复槽号及失败后重连。 |
+| P1 | [拾取批次](../src/main/java/cn/panda/inventoryoptimizer/PickupBatch.java)核对完整新增堆与原格的物品特征，执行前再次确认。 | [PickupBatchTest](../src/test/java/cn/panda/inventoryoptimizer/PickupBatchTest.java) 覆盖合并、同刻多次拾取、歧义、消失及替换。 |
+| P2 | 预览、写回和撤销共用实际内容变化判断。 | [SlotMovesTest](../src/test/java/cn/panda/inventoryoptimizer/SlotMovesTest.java) 验证第 11 格保持为空且没有写入。 |
+| P2 | 无关拾取不重置到期刻，相关拾取共用一个任务，最长等待三倍延迟。 | [PickupBatchTest](../src/test/java/cn/panda/inventoryoptimizer/PickupBatchTest.java) 检查正常到期与连续拾取上限。 |
+| P2 | 配置越界先限幅再转型，错误开关默认关闭，日志记录字段与采用值。 | [SettingsTest](../src/test/java/cn/panda/inventoryoptimizer/SettingsTest.java) 覆盖错误类型、超大整数、语法和重复键。 |
+| P2 | 载入和采样时更新学习完成标记，状态查询只读。 | [PlayerDataTest](../src/test/java/cn/panda/inventoryoptimizer/data/PlayerDataTest.java) 与持久化测试覆盖提高门槛和主动重置。 |
+| P2 | 登录时后台读取，主线程只接管当前会话的已完成结果。 | [DataManagerTest](../src/test/java/cn/panda/inventoryoptimizer/data/DataManagerTest.java) 检查慢读、重连、写入积压与停服。 |
+| P3 | 自动模式遇到受阻绑定时重试受限分配。 | [InventoryPlannerTest](../src/test/java/cn/panda/inventoryoptimizer/algorithm/InventoryPlannerTest.java) 验证三堆冲突、锁定、交换链和重复材质。 |
+| P3 | 食物分类使用 Bukkit 可食用属性。 | 分类用例验证腐肉、热带鱼、鱼桶、药水和方块。 |
+| P3 | 「整理前」主按钮只切回结果，不能直接应用。 | Paper 模拟玩家先检查真实背包未变，再从结果页确认。 |
+| P3 | 首页标注时间采样点。预览和布局页显示数量、款式与耐久、附魔摘要。 | [MenuPageTest](../src/test/java/cn/panda/inventoryoptimizer/gui/MenuPageTest.java) 覆盖实际数量、款式和附魔文本。 |
+
+**2.1.1 本地回归结果**
+
+- 按仓库构建矩阵逐版运行 `clean verify`，8 个 Spigot API 版本各 93 项测试通过，零失败、零跳过。1.21.11 使用 JDK 21，26.x 使用 JDK 25。
+- 用 1.21.11 API 构建的同一 JAR 在 Paper 1.21.11 build 133 和 26.4.1 build 74 各通过 64 次模拟玩家断言。复现中 3 颗绿宝石归位到第 25 格，32 颗奖励仍在第 21 格。第 11 格的空位锁允许撤销，第 10 格的有效锁仍阻止撤销。无关拾取没有延长等待，「整理前」主按钮没有写入物品。
+- [离线演示](../three.html)与插件计算的两个目标格在 832 组输入下全部一致。
+
+**验证边界**　仓库单元测试使用可控数据，另行运行的 Paper 检查使用模拟玩家、合成事件和服务端背包。未做真人客户端或多人压力测试。物品追踪不添加标记，无法识别两次检查之间在原格发生的完全相同、等量的替换。
+
+## 2.1.0 结论与修复顺序
 
 最先处理两件事。**读取失败时不要覆盖玩家原有偏好，自动归位时不要移动来源不明的物品。** 本次模拟没有发现物品复制或丢失。误移动和学习数据被改写是不同风险，验收时也要分别检查。
 
@@ -128,7 +154,7 @@ slotPreference: {STONE: {'9': '18'}}
 | 对比页的按钮含义不够明确 | 切到「整理前」后仍可点「应用整理」，会执行新方案。[InventoryMenu L113–137](https://github.com/obsidianplusplus/InventoryOptimizer/blob/f89de02f4100e2e6ae9803b848294f33ed8ad66b/src/main/java/cn/panda/inventoryoptimizer/gui/InventoryMenu.java#L113-L137)。 | 原布局页将按钮改为「查看整理后」，或明确写「应用新方案」。 |
 | 图标与剩余时间是简化显示 | [InventoryMenu L57–79](https://github.com/obsidianplusplus/InventoryOptimizer/blob/f89de02f4100e2e6ae9803b848294f33ed8ad66b/src/main/java/cn/panda/inventoryoptimizer/gui/InventoryMenu.java#L57-L79) 在打开首页时读取剩余时间。[MenuPage L94–103](https://github.com/obsidianplusplus/InventoryOptimizer/blob/f89de02f4100e2e6ae9803b848294f33ed8ad66b/src/main/java/cn/panda/inventoryoptimizer/gui/MenuPage.java#L94-L103) 将图标数量限制在 1–64，附魔、耐久和自定义组件不会完整呈现。 | 标注时间采样时点。对同材质物品补充关键差异和实际数量，不把真实物品放进可交互菜单。 |
 
-## 验证范围和下一轮回归
+## 2.1.0 验证范围和原始回归计划
 
 - **仓库内测试**　按 [Maven 工作流](../.github/workflows/maven.yml) 的 8 个 Spigot API 版本分别执行本地 `clean verify`，每版 42 个测试通过，零失败、零跳过。包括 200 个小矩阵与穷举对照、500 组随机背包、偏好存储、回滚和菜单格号映射。每个版本重新编译，不能等同于八次真实服务端启动。
 - **隔离运行**　将以 1.21.11 API 构建的同一 JAR 加载到 Paper 1.21.11 build 133 和 26.4.1 build 74。使用真实服务端背包、模拟玩家与菜单视图、合成事件复现来源判断、空格撤销、延迟重排及对比页操作。临时配置将学习门槛设为 2，等待 10 刻，冷却 1 秒。这些是观察当前行为的场景，未进行真人客户端或多人压力测试。

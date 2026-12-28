@@ -43,7 +43,7 @@ public final class InventoryListener implements Listener {
 
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
-        profiles.get(event.getPlayer().getUniqueId());
+        profiles.join(event.getPlayer().getUniqueId());
     }
 
     @EventHandler
@@ -65,8 +65,9 @@ public final class InventoryListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPickup(EntityPickupItemEvent event) {
-        if (event.getEntity() instanceof Player player && eligible(player)) {
-            inventory.pickup(player, event.getItem().getItemStack().getType().name());
+        // 部分入包时通常会并入旧堆，无法可靠地将这一批物品与原有物品分开。
+        if (event.getRemaining() == 0 && event.getEntity() instanceof Player player && eligible(player)) {
+            inventory.pickup(player, event.getItem().getItemStack());
         }
     }
 

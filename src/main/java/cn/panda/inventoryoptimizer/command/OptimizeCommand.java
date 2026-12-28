@@ -35,7 +35,9 @@ public final class OptimizeCommand implements TabExecutor {
         }
         PlayerData data = profiles.get(player.getUniqueId());
         if (!data.available()) {
-            player.sendMessage("§c无法读取背包偏好，已暂停整理。请联系管理员检查存档。");
+            player.sendMessage(profiles.loading(player.getUniqueId())
+                    ? "§7正在加载背包偏好，请稍后重试。"
+                    : "§c无法读取背包偏好，已暂停整理。请联系管理员检查存档。");
             return true;
         }
         String action = args.length == 0 ? "" : args[0].toLowerCase(Locale.ROOT);

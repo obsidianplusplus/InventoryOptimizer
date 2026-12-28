@@ -57,6 +57,25 @@ class SlotMovesTest {
     }
 
     @Test
+    void unchangedEmptySlotDoesNotBlockUndoOrGetWritten() {
+        String[] current = new String[36];
+        current[9] = "dirt";
+        int[] undo = identity();
+        undo[9] = 10;
+        undo[10] = 11;
+        undo[11] = 9;
+        assertTrue(SlotMoves.changes(current, undo, 9));
+        assertFalse(SlotMoves.changes(current, undo, 10));
+        assertTrue(SlotMoves.changes(current, undo, 11));
+        SlotMoves.write(current.clone(), undo, (i, item) -> {
+            assertNotEquals(10, i);
+            current[i] = item;
+        });
+        assertNull(current[9]);
+        assertEquals("dirt", current[11]);
+    }
+
+    @Test
     void serverSetterFailureRestoresEvenThePartiallyWrittenSlot() {
         String[] items = new String[36];
         items[10] = "first";

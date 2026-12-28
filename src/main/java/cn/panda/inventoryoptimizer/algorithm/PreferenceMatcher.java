@@ -37,11 +37,15 @@ final class PreferenceMatcher {
     }
 
     static boolean canAutoPlace(String material, Preferences preferences, Set<Integer> locked) {
+        return autoTarget(material, preferences, locked) >= HOTBAR;
+    }
+
+    private static int autoTarget(String material, Preferences preferences, Set<Integer> locked) {
         for (int i = 0; i < SIZE; i++) {
-            if (material.equals(preferences.pinnedMaterial(i))) return i >= HOTBAR && !locked.contains(i);
+            if (material.equals(preferences.pinnedMaterial(i))) return locked.contains(i) ? -1 : i;
         }
         Evidence usage = evidence(material, preferences);
-        return usage.reliable(true) && usage.primary() >= HOTBAR && !locked.contains(usage.primary());
+        return usage.reliable(true) && !locked.contains(usage.primary()) ? usage.primary() : -1;
     }
 
     static String[] targets(Stack[] slots, Preferences preferences, Set<Integer> locked, boolean automatic) {
@@ -91,8 +95,56 @@ final class PreferenceMatcher {
     }
 
     /**
+     * 自动归位的每堆物品只允许留在原位或前往唯一合格目标。无偏好的物品也占一行，
+     * 只有原位可选，这样求解时就能排除被它堵住的交换链。空格由调用方补回。
+     */
+    static int[] retryPins(Stack[] slots, Preferences preferences, Set<Integer> locked,
+                           String[] claims, int[] first) {
+        // 每一级的单次奖励都大于全部低级奖励之和，最低一级为保留首轮物品堆的 1 分。
+        final long keepClaim = SIZE + 1L;
+        final long addPin = keepClaim * keepClaim;
+        final long keepPin = addPin * keepClaim;
+        int[] sources = new int[SIZE];
+        long[][] weights = new long[SIZE][];
+        int rows = 0;
+        for (int from = 0; from < SIZE; from++) {
+            if (slots[from] == null || locked.contains(from)) continue;
+            String material = slots[from].material();
+            int to = autoTarget(material, preferences, locked);
+            long[] scores = new long[SIZE];
+            // 全部留在原位总是可行。任意禁用边的代价超过所有行可获得的奖励总和。
+            Arrays.fill(scores, -keepPin * keepClaim);
+            scores[from] = first[from] == from ? 1 : 0;
+            String pin = to < 0 ? null : preferences.pinnedMaterial(to);
+            boolean reserved = pin != null && pin.equals(claims[to]);
+            if (to >= 0 && (!reserved || material.equals(pin))) {
+                scores[to] = first[to] == from ? 1 : 0;
+                if (material.equals(claims[to])) scores[to] += keepClaim;
+                if (material.equals(pin)) {
+                    Stack previous = slots[first[to]];
+                    scores[to] += previous != null && material.equals(previous.material()) ? keepPin : addPin;
+                }
+            }
+            sources[rows] = from;
+            weights[rows++] = scores;
+        }
+
+        int[] targets = maximize(weights, rows);
+        int[] incoming = new int[SIZE];
+        Arrays.fill(incoming, -1);
+        boolean improved = false;
+        for (int row = 0; row < rows; row++) {
+            int to = targets[row];
+            incoming[to] = sources[row];
+            long reward = weights[row][to];
+            if (reward >= addPin && reward < keepPin) improved = true;
+        }
+        return improved ? incoming : first;
+    }
+
+    /**
      * 匈牙利算法，最多 36 行、36 列。权重取负后求最小费用。
-     * 未分配的位置以零分边补齐，调用方会丢弃这些边，原有物品不会因此被挤走。
+     * 材质匹配以零分边补齐。物品堆重试则允许原位，禁用边给定负权。
      */
     static int[] maximize(long[][] weights, int rows) {
         int cols = weights[0].length;

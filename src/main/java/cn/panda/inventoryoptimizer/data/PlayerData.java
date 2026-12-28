@@ -16,11 +16,13 @@ import java.util.regex.Pattern;
 /** 玩家状态由主线程维护，异步保存只读取独立的快照。 */
 public final class PlayerData implements InventoryPlanner.Preferences {
     static final int SLOT_COUNT = 36;
+    private static final int DEFAULT_LEARNING_THRESHOLD = 40;
     private static final int USAGE_WINDOW = 256;
     private static final int PREFERENCE_LIMIT = 48;
     private static final Pattern MATERIAL = Pattern.compile("[A-Z][A-Z0-9_]*");
 
     private final UUID id;
+    private final int learningThreshold;
     private final Map<String, Integer> usage = new HashMap<>();
     private final Map<String, int[]> preferences = new HashMap<>();
     private final Set<Integer> locks = new TreeSet<>();
@@ -33,7 +35,12 @@ public final class PlayerData implements InventoryPlanner.Preferences {
     private boolean dirty;
 
     public PlayerData(UUID id) {
+        this(id, DEFAULT_LEARNING_THRESHOLD);
+    }
+
+    PlayerData(UUID id, int learningThreshold) {
         this.id = id;
+        this.learningThreshold = learningThreshold;
     }
 
     static PlayerData unavailable(UUID id) {
@@ -75,11 +82,11 @@ public final class PlayerData implements InventoryPlanner.Preferences {
     }
 
     private void learn(String material, int slot, boolean placement) {
-        if (!available || slot < 0 || slot >= SLOT_COUNT || material == null
-                || material.isBlank() || material.equals("AIR")) return;
+        if (!available || slot < 0 || slot >= SLOT_COUNT || !validMaterial(material)) return;
 
         dirty = true;
         if (samples < Long.MAX_VALUE) samples++;
+        updateCompletion();
         if (samples % USAGE_WINDOW == 0) {
             usage.replaceAll((type, count) -> count / 2);
             usage.values().removeIf(count -> count == 0);
@@ -116,12 +123,16 @@ public final class PlayerData implements InventoryPlanner.Preferences {
         dirty = true;
     }
 
-    public boolean ready(int threshold) {
-        if (available && !complete && samples >= threshold) {
+    private void updateCompletion() {
+        if (!complete && samples >= learningThreshold) {
             complete = true;
             dirty = true;
         }
-        return complete;
+    }
+
+    /** 查看状态不会改变历史达标资格。只在载入档案和记录有效样本时更新。 */
+    public boolean ready(int threshold) {
+        return available && (complete || samples >= threshold);
     }
 
     public boolean automatic(boolean defaultValue) {
@@ -203,7 +214,11 @@ public final class PlayerData implements InventoryPlanner.Preferences {
                     Mode mode, Map<Integer, String> pins) {}
 
     PlayerData(Snapshot snapshot) {
-        this(snapshot.id());
+        this(snapshot, DEFAULT_LEARNING_THRESHOLD);
+    }
+
+    PlayerData(Snapshot snapshot, int learningThreshold) {
+        this(snapshot.id(), learningThreshold);
         usage.putAll(snapshot.usage());
         snapshot.preferences().forEach((type, counts) -> preferences.put(type, counts.clone()));
         samples = snapshot.samples();
@@ -212,6 +227,7 @@ public final class PlayerData implements InventoryPlanner.Preferences {
         locks.addAll(snapshot.locks());
         mode = snapshot.mode();
         pins.putAll(snapshot.pins());
+        updateCompletion();
     }
 
     Snapshot takeChanges() {

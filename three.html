@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>InventoryOptimizer 2.1 · 归位算法演示</title>
+  <title>InventoryOptimizer 2.1.1 · 归位算法演示</title>
   <style>
     :root { color-scheme: light; --ink: #182e32; --accent: #086448; --line: #ccd9d6 }
     body { margin: 0; background: #f6f8f5; color: var(--ink); font: 16px/1.8 system-ui, sans-serif }
@@ -105,7 +105,7 @@
   <ol>
     <li>玩家曾两次把绿宝石放进第 25 格。每次主动放置计 3 分，每次主手实际使用计 1 分。插件独立记录使用频率和位置分数。</li>
     <li>若在「格子与绑定」中右键第 25 格指定了绿宝石，绑定立即生效。对于没有手动绑定的物品，总学习次数达到门槛后，只有某一格至少有 6 分且占该材质位置总分的三分之二以上，才会考虑自动归位。锁定格与快捷栏不参加。</li>
-    <li>插件记录拾取前已占用的格子。连续拾取结束并等待默认 40 刻后，重新检查玩家状态、权限和物品。若第 25 格原本已有物品，本次保留原位。</li>
+    <li>插件核对新增格的物品组件和数量，跳过合并、部分入包或无法确认来源的物品。默认等待 40 刻，只有相关拾取会延长等待，整批最多 120 刻。执行前重新检查玩家状态、权限和来源格。若第 25 格原本已有物品，本次保留原位。</li>
     <li>符合条件时，插件按一一对应的槽位排列移动物品。撤销时先比对全部 36 格，仅在一致时反向移动当前物品。</li>
   </ol>
   <h2 id="code">源码入口</h2>

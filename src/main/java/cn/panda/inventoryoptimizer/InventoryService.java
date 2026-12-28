@@ -17,7 +17,6 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -30,7 +29,7 @@ public final class InventoryService {
 
     public record Preview(ItemStack[] before, int[] source, int[] inverse, boolean includeHotbar, Mode mode) {
         public boolean changed(int slot) {
-            return !Objects.equals(before[slot], before[source[slot]]);
+            return SlotMoves.changes(before, source, slot);
         }
 
         public int changes() {
@@ -41,8 +40,7 @@ public final class InventoryService {
     }
 
     private record Undo(ItemStack[] expected, int[] inverse, long expires) {}
-    private record Pickups(Set<Integer> occupied, Set<String> materials) {}
-    private record Pending(Pickups pickups, BukkitTask task) {}
+    private record Pending(PickupBatch<ItemStack> batch, BukkitTask task) {}
 
     private final JavaPlugin plugin;
     private final DataManager profiles;
@@ -89,42 +87,66 @@ public final class InventoryService {
         undo.values().removeIf(entry -> now - entry.expires() >= 0);
     }
 
-    /** 第一件有明确偏好的物品进入背包前，记录已有物品的位置。连续拾取只执行一次整理。 */
-    public void pickup(Player player, String material) {
+    /** 只给有归位意图的完整拾取创建或延长批次，无关的拾取不读取背包。 */
+    public void pickup(Player player, ItemStack item) {
+        if (empty(item) || item.getAmount() <= 0) return;
+        String material = item.getType().name();
         UUID id = player.getUniqueId();
         Long resume = resumeAt.get(id);
         if (resume != null && System.nanoTime() - resume < 0) return;
         PlayerData data = profiles.get(id);
         if (!data.automatic(settings.automaticByDefault())) return;
         if (!data.ready(settings.learningThreshold()) && data.pinnedSlot(material) < 0) return;
-        if (!pending.containsKey(id) && !InventoryPlanner.canAutoPlace(material, data, data.lockedSlots())) return;
+        if (!InventoryPlanner.canAutoPlace(material, data, data.lockedSlots())) return;
         if (!safe(player)) {
             cancelPending(id);
             return;
         }
-        Pending previous = pending.remove(id);
-        Pickups pickups;
-        if (previous == null) {
-            ItemStack[] before = player.getInventory().getStorageContents();
-            if (before.length != SIZE) return;
-            pickups = new Pickups(new HashSet<>(), new HashSet<>());
-            for (int slot = 0; slot < SIZE; slot++) {
-                if (!empty(before[slot])) pickups.occupied().add(slot);
-            }
-        } else {
-            previous.task().cancel();
-            pickups = previous.pickups();
+        ItemStack[] before = player.getInventory().getStorageContents();
+        if (before.length != SIZE) {
+            cancelPending(id);
+            return;
         }
-        pickups.materials().add(material);
-        BukkitTask task = plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
-            if (pending.remove(id) == null || !player.isOnline()
-                    || !player.hasPermission(InventoryOptimizer.PERMISSION)) return;
-            PlayerData current = profiles.get(id);
-            if (!current.automatic(settings.automaticByDefault())) return;
-            pause(id);
-            arrange(player, current, false, pickups, null);
-        }, settings.delayTicks());
-        pending.put(id, new Pending(pickups, task));
+        Pending active = pending.get(id);
+        if (active != null) {
+            active.batch().observe(before, item.clone());
+            return;
+        }
+        var batch = new PickupBatch<ItemStack>(settings.delayTicks(),
+                stack -> empty(stack) ? 0 : stack.getAmount(), ItemStack::isSimilar);
+        batch.observe(before, item.clone());
+        BukkitTask task = plugin.getServer().getScheduler().runTaskTimer(plugin,
+                () -> tick(player, id, batch), 1L, 1L);
+        pending.put(id, new Pending(batch, task));
+    }
+
+    private void tick(Player player, UUID id, PickupBatch<ItemStack> batch) {
+        Pending request = pending.get(id);
+        if (request == null || request.batch() != batch) return;
+        boolean due = batch.tick();
+        if (!due && !batch.needsConfirmation()) return;
+        if (!safe(player) || !player.hasPermission(InventoryOptimizer.PERMISSION)) {
+            cancelPending(id);
+            return;
+        }
+        if (batch.needsConfirmation()) {
+            ItemStack[] after = player.getInventory().getStorageContents();
+            if (after.length != SIZE) {
+                cancelPending(id);
+                return;
+            }
+            batch.confirm(after);
+            if (!batch.hasCandidates()) {
+                cancelPending(id);
+                return;
+            }
+        }
+        if (!due) return;
+        cancelPending(id);
+        PlayerData data = profiles.get(id);
+        if (!data.automatic(settings.automaticByDefault())) return;
+        pause(id);
+        arrange(player, data, false, batch, null);
     }
 
     public Result optimize(Player player, boolean includeHotbar) {
@@ -150,7 +172,7 @@ public final class InventoryService {
         return arrange(player, profiles.get(player.getUniqueId()), preview.includeHotbar(), null, preview);
     }
 
-    private Result arrange(Player player, PlayerData data, boolean includeHotbar, Pickups pickups, Preview preview) {
+    private Result arrange(Player player, PlayerData data, boolean includeHotbar, PickupBatch<ItemStack> pickups, Preview preview) {
         if (!data.available() || !safe(player)) return Result.BUSY;
         PlayerInventory inventory = player.getInventory();
         ItemStack[] before = inventory.getStorageContents();
@@ -174,27 +196,27 @@ public final class InventoryService {
     }
 
     private static Preview plan(PlayerInventory inventory, ItemStack[] before, PlayerData data,
-                                boolean includeHotbar, Pickups pickups) {
+                                boolean includeHotbar, PickupBatch<ItemStack> pickups) {
         Set<Integer> locked = new HashSet<>(data.lockedSlots());
         locked.add(inventory.getHeldItemSlot());
         if (!includeHotbar) {
             for (int i = 0; i < 9; i++) locked.add(i);
         }
         boolean automatic = pickups != null;
-        if (automatic) locked.addAll(pickups.occupied());
+        Mode mode = automatic || includeHotbar ? Mode.SMART : data.mode();
         Stack[] input = new Stack[SIZE];
         for (int i = 0; i < SIZE; i++) {
             ItemStack item = before[i];
+            if (automatic && pickups.protectedSlot(i, item)) locked.add(i);
             if (empty(item)) {
                 before[i] = null;
             } else {
-                String material = item.getType().name();
-                if (automatic && !pickups.materials().contains(material)) locked.add(i);
-                input[i] = new Stack(material, item.getAmount(), item.getType().isBlock());
+                var type = item.getType();
+                input[i] = new Stack(type.name(), item.getAmount(), type.isBlock(),
+                        mode == Mode.CATEGORY && type.isEdible());
             }
         }
 
-        Mode mode = automatic || includeHotbar ? Mode.SMART : data.mode();
         int[] order = InventoryPlanner.plan(input, data, locked, automatic, mode);
         return new Preview(before, order, SlotMoves.inverse(order, locked), includeHotbar, mode);
     }
@@ -216,7 +238,7 @@ public final class InventoryService {
         }
         Set<Integer> locks = profiles.get(id).lockedSlots();
         for (int i = 0; i < SIZE; i++) {
-            if (entry.inverse()[i] != i && (locks.contains(i) || inventory.getHeldItemSlot() == i)) {
+            if (SlotMoves.changes(current, entry.inverse(), i) && (locks.contains(i) || inventory.getHeldItemSlot() == i)) {
                 return Result.LOCKED;
             }
         }

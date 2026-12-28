@@ -1,6 +1,7 @@
 package cn.panda.inventoryoptimizer;
 
 import java.util.Arrays;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
 
@@ -23,18 +24,22 @@ final class SlotMoves {
         return inverse;
     }
 
-    /** 调用方传入独立副本，避免覆盖源槽后继续使用其对象。空槽间的交换无需发包。 */
+    static boolean changes(Object[] before, int[] plan, int to) {
+        return plan[to] != to && !Objects.equals(before[to], before[plan[to]]);
+    }
+
+    /** 调用方传入独立副本，避免覆盖源槽后继续使用其对象。等价内容间的交换无需发包。 */
     static <T> void write(T[] before, int[] plan, BiConsumer<Integer, T> setter) {
         int to = 0;
         try {
             for (; to < SIZE; to++) {
-                if (plan[to] != to && (before[to] != null || before[plan[to]] != null)) {
+                if (changes(before, plan, to)) {
                     setter.accept(to, before[plan[to]]);
                 }
             }
         } catch (RuntimeException failure) {
             for (int i = to; i >= 0; i--) {
-                if (plan[i] == i || (before[i] == null && before[plan[i]] == null)) continue;
+                if (!changes(before, plan, i)) continue;
                 try {
                     setter.accept(i, before[i]);
                 } catch (RuntimeException rollback) {

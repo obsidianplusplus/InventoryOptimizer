@@ -15,7 +15,11 @@ public final class InventoryPlanner {
 
     public enum Mode { SMART, CATEGORY, COMPACT }
 
-    public record Stack(String material, int amount, boolean block) {}
+    public record Stack(String material, int amount, boolean block, boolean edible) {
+        public Stack(String material, int amount, boolean block) {
+            this(material, amount, block, false);
+        }
+    }
 
     public interface Preferences {
         int usage(String material);
@@ -39,15 +43,33 @@ public final class InventoryPlanner {
                 ? PreferenceMatcher.targets(slots, preferences, locked, automatic) : new String[SIZE];
         int[] incoming = new int[SIZE];
         Arrays.fill(incoming, NONE);
-        boolean[] moving = new boolean[SIZE];
         for (int target = 0; target < SIZE; target++) {
             if (claims[target] != null) {
-                int source = selectSource(target, claims, slots, locked);
-                incoming[target] = source;
-                moving[source] = true;
+                incoming[target] = selectSource(target, claims, slots, locked);
             }
         }
 
+        int[] result = closeChains(incoming, slots, automatic);
+        if (!automatic) {
+            sortStorage(result, incoming, slots, preferences, locked, mode);
+        } else {
+            // 只有明确绑定被阻断时，才在物品堆层面重试一次。
+            for (int to = 0; to < SIZE; to++) {
+                if (incoming[to] != NONE && incoming[to] != result[to]
+                        && claims[to].equals(preferences.pinnedMaterial(to))) {
+                    int[] retry = PreferenceMatcher.retryPins(slots, preferences, locked, claims, result);
+                    return closeChains(retry, slots, true);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static int[] closeChains(int[] incoming, Stack[] slots, boolean automatic) {
+        boolean[] moving = new boolean[SIZE];
+        for (int source : incoming) {
+            if (source != NONE) moving[source] = true;
+        }
         // 每种物品至多占一个偏好槽，因此移动关系只可能形成独立的链或环。
         // 环已是完整排列，链则需要把末端的物品（或空槽）送回起点。
         int[] result = new int[SIZE];
@@ -62,9 +84,6 @@ public final class InventoryPlanner {
                 start = incoming[start];
             }
             if (!blocked) result[start] = end;
-        }
-        if (!automatic) {
-            sortStorage(result, incoming, slots, preferences, locked, mode);
         }
         return result;
     }
@@ -124,6 +143,7 @@ public final class InventoryPlanner {
     private enum Category { TOOL, COMBAT, ARMOR, FOOD, POTION, REDSTONE, BLOCK, OTHER }
 
     private static Category category(Stack stack) {
+        if (stack.edible()) return Category.FOOD;
         String material = stack.material();
         return switch (material) {
             case "FLINT_AND_STEEL", "FISHING_ROD", "SPYGLASS", "COMPASS", "CLOCK" -> Category.TOOL;

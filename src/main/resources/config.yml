@@ -4,7 +4,8 @@ learning_threshold: 40
 auto:
   # 首次登录的默认值，玩家可用 /optimize auto on|off 单独设置。
   enabled-by-default: true
-  # 最后一次拾取后等待的游戏刻数，20 刻通常约 1 秒。
+  # 最后一次有归位意图的拾取后等待的游戏刻数，整批最多等待该值的三倍。
+  # 无关拾取不重置计时。20 刻通常约 1 秒。
   delay-ticks: 40
   # 两次自动尝试之间的最小间隔。受到伤害、攻击或手动整理后也暂停这么久。
   cooldown-seconds: 15

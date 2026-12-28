@@ -73,7 +73,8 @@ public final class InventoryMenu {
         });
         page.button(31, icon(Material.WRITABLE_BOOK, "§d§l学习记录", "§7查看进度、常用物品和偏好位置"), this::stats);
         page.button(33, icon(Material.CLOCK, "§f§l撤销整理",
-                seconds > 0 ? "§e剩余约 " + seconds + " 秒" : "§7暂无可撤销的整理", "§7物品发生变化时自动拒绝"), () -> {
+                seconds > 0 ? "§e打开本页时剩余约 " + seconds + " 秒" : "§7暂无可撤销的整理",
+                "§7点击时重新检查时限与物品"), () -> {
             player.closeInventory();
             report(service.undo(player), true);
         });
@@ -115,24 +116,33 @@ public final class InventoryMenu {
         int changes = plan.changes();
         page.put(4, icon(Material.MAP, "§b" + label(plan.mode()) + "  §f" + changes + " 格变化",
                 "§7发光的物品将移动，青色表示空位变化", "§7最后一排为快捷栏"));
+        int[] variants = ItemSummary.variants(plan.before());
         for (int raw = 9; raw < 45; raw++) {
             int slot = MenuPage.storageSlot(raw);
             int source = plan.source()[slot];
-            var item = plan.before()[original ? slot : source];
+            int shown = original ? slot : source;
+            var item = plan.before()[shown];
             boolean moved = plan.changed(slot);
-            String detail = !moved ? "§7位置不变" : original ? "§e此格将改变"
+            String detail = !moved ? "§7位置不变"
+                    : original ? (empty(item) ? "§e整理后填入" : "§e将移至第 " + (plan.inverse()[slot] + 1) + " 格")
                     : empty(item) ? "§b整理后腾空" : "§b来自第 " + (source + 1) + " 格";
-            page.put(raw, cell(item, moved, moved ? Material.CYAN_STAINED_GLASS_PANE : Material.GRAY_STAINED_GLASS_PANE,
+            page.put(raw, ItemSummary.cell(item, variants[shown], moved,
+                    moved ? Material.CYAN_STAINED_GLASS_PANE : Material.GRAY_STAINED_GLASS_PANE,
                     List.of("§f第 " + (slot + 1) + " 格", detail)));
         }
         page.button(47, icon(Material.GOLDEN_SWORD, plan.includeHotbar() ? "§e快捷栏  参与" : "§7快捷栏  保护",
                 "§7参与时本次使用智能归位", "§7始终保护手持格和锁定格"), () -> preview(!plan.includeHotbar()));
-        page.button(49, icon(changes > 0 ? Material.LIME_CONCRETE : Material.LIGHT_GRAY_CONCRETE,
-                "§a§l应用整理", "§7仅在背包与预览一致时执行"), () -> {
-            player.closeInventory();
-            report(service.apply(player, plan), false);
-        });
-        page.button(51, icon(Material.ENDER_EYE, original ? "§b查看整理后" : "§b对比整理前"), () -> showPlan(plan, !original));
+        if (original) {
+            page.button(49, icon(Material.SPYGLASS, "§b§l查看整理后", "§7返回预览，不会移动物品"),
+                    () -> showPlan(plan, false));
+        } else {
+            page.button(49, icon(changes > 0 ? Material.LIME_CONCRETE : Material.LIGHT_GRAY_CONCRETE,
+                    "§a§l应用整理", "§7仅在背包与预览一致时执行"), () -> {
+                player.closeInventory();
+                report(service.apply(player, plan), false);
+            });
+        }
+        page.button(51, icon(Material.ENDER_EYE, original ? "§b结束对比" : "§b对比整理前"), () -> showPlan(plan, !original));
         page.button(53, icon(Material.SUNFLOWER, "§e刷新预览"), () -> preview(plan.includeHotbar()));
         page.show(player);
     }
@@ -148,6 +158,7 @@ public final class InventoryMenu {
             player.sendMessage("§7当前背包格数不受支持。");
             return;
         }
+        int[] variants = ItemSummary.variants(items);
         for (int raw = 9; raw < 45; raw++) {
             int slot = MenuPage.storageSlot(raw);
             String pinned = data.pinnedMaterial(slot);
@@ -165,7 +176,7 @@ public final class InventoryMenu {
             }
             Material pane = locked ? Material.RED_STAINED_GLASS_PANE
                     : pinned != null ? Material.ORANGE_STAINED_GLASS_PANE : Material.LIGHT_GRAY_STAINED_GLASS_PANE;
-            page.button(raw, cell(item, locked || pinned != null, pane, lore), click -> {
+            page.button(raw, ItemSummary.cell(item, variants[slot], locked || pinned != null, pane, lore), click -> {
                 if (click == ClickType.LEFT) data.toggleLock(slot);
                 else if (pinned != null) data.togglePin(pinned, slot);
                 else if (material != null) data.togglePin(material, slot);
@@ -179,12 +190,6 @@ public final class InventoryMenu {
                 confirm("清空所有绑定", data::clearPins, this::layout));
         page.button(53, icon(Material.SUNFLOWER, "§e刷新背包"), this::layout);
         page.show(player);
-    }
-
-    private static ItemStack cell(ItemStack item, boolean shine, Material pane, List<String> lore) {
-        if (empty(item)) return icon(pane, 1, "§7空格", false, lore);
-        String name = item.hasItemMeta() && item.getItemMeta().hasDisplayName() ? item.getItemMeta().getDisplayName() : null;
-        return icon(item.getType(), item.getAmount(), name, shine, lore);
     }
 
     private void stats() {

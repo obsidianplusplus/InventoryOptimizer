@@ -226,6 +226,108 @@ class InventoryPlannerTest {
     }
 
     @Test
+    void blockedPinRetriesFeasibleSwapWithoutMovingStrongerCompetitor() {
+        Stack emerald = new Stack("EMERALD", 3, false);
+        Stack carrot = new Stack("CARROT", 9, false);
+        slots[9] = BREAD;
+        slots[10] = emerald;
+        slots[11] = carrot;
+        habits.pins.put(9, emerald.material());
+        habits.prefer(BREAD, 10, 6);
+        habits.prefer(carrot, 10, 9);
+
+        int[] swap = IDENTITY.clone();
+        swap[9] = 10;
+        swap[10] = 9;
+        assertArrayEquals(swap, plan(slots, habits, Set.of(), true));
+        assertArrayEquals(IDENTITY, plan(slots, habits, Set.of(9), true));
+        assertArrayEquals(IDENTITY, plan(slots, habits, Set.of(10), true));
+        habits.prefer(BREAD, 10, 5);
+        assertArrayEquals(IDENTITY, plan(slots, habits, Set.of(), true));
+    }
+
+    @Test
+    void retryFollowsOnlyValidChainsAndKeepsExistingPins() {
+        slots[12] = PICK;
+        slots[13] = BREAD;
+        slots[14] = WOOL;
+        slots[15] = new Stack("STONE", 2, true);
+        habits.pins.put(13, PICK.material());
+        habits.prefer(BREAD, 14, 6);
+        habits.prefer(slots[15], 14, 10);
+        habits.prefer(WOOL, 16, 7);
+
+        int[] chain = IDENTITY.clone();
+        chain[12] = 16;
+        chain[13] = 12;
+        chain[14] = 13;
+        chain[16] = 14;
+        assertArrayEquals(chain, plan(slots, habits, Set.of(), true));
+        assertArrayEquals(IDENTITY, plan(slots, habits, Set.of(16), true));
+        slots[16] = new Stack("DIRT", 3, true);
+        assertArrayEquals(IDENTITY, plan(slots, habits, Set.of(), true));
+
+        // 石头也有有效绑定时，不得让面包使用它的目标格。
+        slots[16] = null;
+        habits.pins.put(14, slots[15].material());
+        int[] preserve = IDENTITY.clone();
+        preserve[15] = 16;
+        preserve[14] = 15;
+        preserve[16] = 14;
+        assertArrayEquals(preserve, plan(slots, habits, Set.of(), true));
+    }
+
+    @Test
+    void retryChoosesTheOnlyFeasibleSourceAmongRepeatedStacks() {
+        slots[9] = BREAD;
+        slots[10] = PICK;
+        slots[11] = new Stack("IRON_PICKAXE", 2, false);
+        slots[12] = WOOL;
+        habits.pins.put(9, PICK.material());
+        habits.prefer(BREAD, 10, 6);
+        habits.prefer(WOOL, 10, Integer.MAX_VALUE);
+        int[] swap = IDENTITY.clone();
+        swap[9] = 10;
+        swap[10] = 9;
+        assertArrayEquals(swap, plan(slots, habits, Set.of(), true));
+        assertArrayEquals(IDENTITY, plan(slots, habits, Set.of(10), true));
+    }
+
+    @Test
+    void retryCanCompleteAPreviouslyBlockedChainInOnePass() {
+        slots[9] = BREAD;
+        slots[10] = PICK;
+        slots[12] = WOOL;
+        slots[13] = new Stack("CARROT", 2, false);
+        habits.pins.put(9, PICK.material());
+        habits.prefer(BREAD, 11, 6);
+        habits.prefer(WOOL, 11, 9);
+        habits.prefer(slots[13], 10, 7);
+        int[] expected = IDENTITY.clone();
+        expected[9] = 10;
+        expected[10] = 13;
+        expected[11] = 9;
+        expected[13] = 11;
+        assertArrayEquals(expected, plan(slots, habits, Set.of(), true));
+        Stack[] after = Arrays.stream(expected).mapToObj(i -> slots[i]).toArray(Stack[]::new);
+        assertArrayEquals(IDENTITY, plan(after, habits, Set.of(), true));
+    }
+
+    @Test
+    void categoryUsesEdibleFlagWithoutConfusingFishBucketsOrPotions() {
+        slots[9] = new Stack("STONE", 1, true, false);
+        slots[10] = new Stack("TROPICAL_FISH", 2, false, true);
+        slots[11] = new Stack("SPLASH_POTION", 1, false, false);
+        slots[12] = new Stack("ROTTEN_FLESH", 4, false, true);
+        slots[13] = new Stack("TROPICAL_FISH_BUCKET", 1, false, false);
+        slots[14] = new Stack("CAKE", 1, true, false);
+        slots[15] = new Stack("HONEY_BOTTLE", 1, false, false);
+        slots[16] = new Stack("FUTURE_FOOD", 1, false, true);
+        int[] order = plan(slots, habits, Set.of(), false, Mode.CATEGORY);
+        assertArrayEquals(new int[]{13, 15, 14, 10, 12, 16, 11, 9}, Arrays.copyOfRange(order, 9, 17));
+    }
+
+    @Test
     void alternateModesKeepHotbarAndLockedSlotsAndIgnorePins() {
         slots[1] = BREAD;
         slots[11] = WOOL;
