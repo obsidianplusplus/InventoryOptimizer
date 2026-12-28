@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="348" viewBox="0 0 1080 348" role="img" aria-labelledby="title description">
+  <title id="title">铁镐与面包争用第 20 格时的两种分配</title>
+  <desc id="description">只把第 20 格分给铁镐可得 7.2 分。把第 20 格给面包，第 21 格给铁镐，可得 9.2 分。分数只计算偏好匹配。</desc>
+  <defs>
+    <g id="pick" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M-14 15 7-7" stroke="#efa865" stroke-width="7"/>
+      <path d="M-13-13 Q9-18 17 12 L6 2 0-5Z" fill="#c0e2ff" stroke="#c0e2ff" stroke-width="3"/>
+    </g>
+    <g id="bread" transform="rotate(-26)">
+      <rect x="-21" y="-12" width="42" height="24" rx="12" fill="#efad61"/>
+      <path d="M-10-10 -7-4 M-1-11 2-5 M8-11 11-5" stroke="#ffe8bc" stroke-width="4" stroke-linecap="round"/>
+    </g>
+    <style>
+      text { font-family: "Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif; fill: #edf6fd; font-size: 25px }
+      .small { font-size: 20px; fill: #a7bfce }
+      .number { font-family: Consolas,monospace; font-size: 31px; font-weight: bold }
+      .score { font-size: 42px }
+      .accent { fill: #71e5ba }
+      .cell { fill: #20394d }
+      .chosen { fill: #12443f; stroke: #347969; stroke-width: 1.5 }
+    </style>
+  </defs>
+  <rect width="1080" height="348" fill="#102331" rx="20"/>
+  <g transform="translate(36 0)">
+    <text y="49" font-weight="bold">两件物品都偏好第 20 格</text>
+    <text x="1008" y="48" text-anchor="end" class="small">智能归位 · 只计算偏好得分</text>
+    <path d="M0 72H1008" stroke="#395162"/>
+    <text class="small" y="112">分配方式</text>
+    <text class="small" x="268" y="112">第 20 格</text>
+    <text class="small" x="562" y="112">第 21 格</text>
+    <text class="small" x="950" y="112" text-anchor="end">合计</text>
+    <text y="181">先选最高分</text>
+    <rect class="cell" x="240" y="133" width="276" height="77" rx="10"/>
+    <use href="#pick" x="278" y="171"/>
+    <text x="314" y="181">铁镐</text>
+    <text x="490" y="182" text-anchor="end" class="number">7.2</text>
+    <rect x="534" y="133" width="276" height="77" rx="10" fill="none" stroke="#527082" stroke-width="2" stroke-dasharray="6 6"/>
+    <text class="small" x="562" y="180">没有匹配</text>
+    <text x="785" y="182" text-anchor="end" class="number">0</text>
+    <text x="956" y="185" text-anchor="end" class="number score">7.2</text>
+    <text class="accent" y="277" font-weight="bold">两格一起分配</text>
+    <rect class="chosen" x="240" y="229" width="276" height="77" rx="10"/>
+    <use href="#bread" x="278" y="267"/>
+    <text x="314" y="277">面包</text>
+    <text x="490" y="278" text-anchor="end" class="number">6.0</text>
+    <rect class="chosen" x="534" y="229" width="276" height="77" rx="10"/>
+    <use href="#pick" x="572" y="267"/>
+    <text x="608" y="277">铁镐</text>
+    <text x="785" y="278" text-anchor="end" class="number">3.2</text>
+    <text x="956" y="281" text-anchor="end" class="number score accent">9.2</text>
+  </g>
+</svg>
